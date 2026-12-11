@@ -1,0 +1,37 @@
+services:
+  web:
+    build: ./frontend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - 8080:3000
+
+  api:
+    build: ./backend
+    environment:
+      - DATABASE_URL=postgresql+psycopg://postgres:password@db:5432/contrances
+    volumes:
+      - ./backend:/app
+      - /app/.venv
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - 8000:8000
+
+  db:
+    image: postgres:19.0
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: contrances
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d contrances"]
+      interval: 5s
+      retries: 5
+
+volumes:
+  db-data:
