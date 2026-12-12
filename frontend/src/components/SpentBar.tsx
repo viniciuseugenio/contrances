@@ -1,27 +1,28 @@
-import type { Month } from '@/lib/months.ts'
+import type { HomePageMonth } from '#/pages/HomePage'
 
 export function SpentBar({
   month,
   long,
   className = 'mt-4',
 }: {
-  month: Month
+  month: HomePageMonth
   long?: boolean
   className?: string
 }) {
   const over = month.available < 0
+  const spent = month.incomes > 0 ? Math.round((month.expenses / month.incomes) * 100) : null
   const width =
-    month.spent === null
-      ? month.expense > 0
+    spent === null
+      ? month.expenses > 0
         ? 100
         : 0
-      : Math.min(month.spent, 100)
+      : Math.min(spent, 100)
   const label =
-    month.spent === null
+    spent === null
       ? 'No income this month'
       : over
-        ? `${month.spent}% spent · over`
-        : `${month.spent}% ${long ? 'of income spent' : 'spent'}`
+        ? `${spent}% spent · over`
+        : `${spent}% ${long ? 'of income spent' : 'spent'}`
   return (
     <div className={className}>
       <div

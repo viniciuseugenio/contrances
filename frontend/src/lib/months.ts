@@ -5,8 +5,8 @@ export type Month = {
   index: number
   name: string
   year: number
-  income: number
-  expense: number
+  incomes: number
+  expenses: number
   available: number
   /** Percent of income spent; null when there is no income. */
   spent: number | null
@@ -14,15 +14,15 @@ export type Month = {
   preview?: { income: number; expense: number; wasAvailable: number }
 }
 
-export function makeMonth(index: number, income: number, expense: number): Month {
+export function makeMonth(index: number, incomes: number, expenses: number): Month {
   return {
     index,
     name: monthName(index),
     year: Math.floor(index / 12),
-    income,
-    expense,
-    available: income - expense,
-    spent: income > 0 ? Math.round((expense / income) * 100) : null,
+    incomes,
+    expenses,
+    available: incomes - expenses,
+    spent: incomes > 0 ? Math.round((expenses / incomes) * 100) : null,
   }
 }
 

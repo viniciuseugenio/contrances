@@ -1,8 +1,8 @@
-from collections import defaultdict
 from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter
-from sqlmodel import select
+from sqlmodel import func, select
 
 from app.db import SessionDep
 from app.models.finances import Expense, Income
@@ -42,22 +42,30 @@ async def create_expense(expense: Expense, session: SessionDep):
 @router.get("/months/home-page/", tags=["expenses"])
 async def get_home_page_months(session: SessionDep):
     months = get_following_months(date.today(), 5)
-    response = defaultdict(lambda: {"expenses": [], "incomes": []})
+    response = []
 
     for idx, day in enumerate(months):
-        expenses = select(Expense.amount).where(Expense.date >= day)
-        incomes = select(Income.amount).where(Income.date >= day)
+        expenses = select(func.sum(Expense.amount)).where(Expense.date >= day)
+        incomes = select(func.sum(Income.amount)).where(Income.date >= day)
 
         if idx < 5:
             next = months[idx + 1]
-            expenses.where(Expense.date <= next)
-            incomes.where(Income.date <= next)
+            expenses.where(Expense.date < next)
+            incomes.where(Income.date < next)
 
         day = day.strftime("%Y-%m")
-        expenses = session.exec(expenses).all()
-        response[day]["expenses"] = expenses
 
-        incomes = session.exec(incomes).all()
-        response[day]["incomes"] = incomes
+        expenses = session.exec(expenses).one() or Decimal(0)
+        incomes = session.exec(incomes).one() or Decimal(0)
+        available = incomes - expenses
+        response.append(
+            {
+                "date": day,
+                "incomes": incomes,
+                "expenses": expenses,
+                "available": available,
+            }
+        )
 
+    print("response", response)
     return response

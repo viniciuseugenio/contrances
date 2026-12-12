@@ -16,8 +16,13 @@ import { ChevronIcon } from '@/components/ui/icons.tsx'
 import { useQuery } from '@tanstack/react-query'
 import { customFetch } from '#/lib/api'
 
-export type MonthTotals = { expenses: number[]; incomes: number[] }
-type HomePageData = Record<string, MonthTotals>
+export type HomePageMonth = {
+  date: string
+  incomes: number
+  expenses: number
+  available: number
+}
+type HomePageData = HomePageMonth[]
 
 export function getMonthName(date: string) {
   const [year, month] = date.split('-').map(Number)
@@ -25,43 +30,26 @@ export function getMonthName(date: string) {
 }
 
 export function HomePage() {
-  const { data, isPending } = useQuery<HomePageData>({
+  const { data: months, isPending } = useQuery<HomePageData>({
     queryKey: ['home-page'],
     queryFn: async () => await customFetch('months/home-page/'),
   })
 
-  const newMonths = Object.entries(data ?? {});
-  const [newCurrentMonth, ...newComing] = newMonths;
-  console.log('this the current', newCurrentMonth);
-  console.log('the rest', newComing);
-
   const start = monthIndexOf(new Date())
-  const entries = sampleEntries(start)
   const [open, setOpen] = useState<EntryType | null>(null)
   const [draft, setDraft] = useState<Entry | null>(null)
   const [notice, setNotice] = useNotice()
   const trigger = useRef<HTMLElement | null>(null)
-  const months = buildMonths(
-    entries,
-    open && previewable(draft) ? [...entries, draft] : null,
-    start,
-    6,
-  )
-  const [current, ...coming] = months
   const desktop = useIsDesktop()
-  // Keep the first month the draft newly pushes short in view.
-  const firstNewShort = months.find(
-    (m) => m.preview && m.available < 0 && m.preview.wasAvailable >= 0,
-  )?.index
 
-  useEffect(() => {
-    if (!desktop || firstNewShort === undefined) return
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    document.getElementById(`month-${firstNewShort}`)?.scrollIntoView({
-      block: 'nearest',
-      behavior: reduce ? 'auto' : 'smooth',
-    })
-  }, [firstNewShort, desktop])
+  // useEffect(() => {
+  //   if (!desktop || firstNewShort === undefined) return
+  //   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  //   document.getElementById(`month-${firstNewShort}`)?.scrollIntoView({
+  //     block: 'nearest',
+  //     behavior: reduce ? 'auto' : 'smooth',
+  //   })
+  // }, [firstNewShort, desktop])
 
   const openPanel = (type: EntryType) => {
     if (!open) trigger.current = document.activeElement as HTMLElement | null
@@ -73,7 +61,7 @@ export function HomePage() {
     trigger.current?.focus()
   }
 
-  if (isPending) {
+  if (!months || isPending) {
     return (
       <div className="min-h-screen pb-24 sm:pb-12">
         <SiteHeader />
@@ -84,6 +72,12 @@ export function HomePage() {
     )
   }
 
+  const [current, ...coming] = months
+  // Keep the first month the draft newly pushes short in view.
+  // const firstNewShort = months.find(
+  //   (m) => m.preview && m.available < 0 && m.preview.wasAvailable >= 0,
+  // )?.index
+
   return (
     <div className="min-h-screen lg:flex">
       <div inert={!!open && !desktop} className="min-w-0 flex-1 pb-24 sm:pb-12">
@@ -91,17 +85,17 @@ export function HomePage() {
 
         <main className="@container mx-auto max-w-[1440px] px-5 pt-6 sm:px-8 sm:pt-8 lg:px-12">
           <MonthPanel
-            month={newCurrentMonth}
+            month={current}
             current
             onAdd={openPanel}
             showActions={!open}
           >
             <Link
               to="/month/$month"
-              params={{ month: isoMonth(current.index) }}
+              params={{ month: current.date }}
               className="mt-4 inline-flex items-center gap-1 text-sm font-semibold underline decoration-line decoration-2 underline-offset-4 hover:decoration-mid"
             >
-              {current.name}&rsquo;s entries
+              {getMonthName(current.date)}&rsquo;s entries
               <ChevronIcon />
             </Link>
           </MonthPanel>
@@ -124,13 +118,9 @@ export function HomePage() {
           </div>
           <div className="grid gap-3 sm:gap-4 @5xl:grid-cols-5">
             {coming.map((m) => (
-              <MonthCard key={m.index} month={m} />
+              <MonthCard key={m.date} month={m} />
             ))}
           </div>
-
-          <p className="mt-8 text-[13px] text-mid">
-            Sample figures. Entries aren't saved yet.
-          </p>
         </main>
       </div>
 

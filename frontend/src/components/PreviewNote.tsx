@@ -1,12 +1,12 @@
+import type { HomePageMonth } from '#/pages/HomePage'
 import { formatBRL } from '@/lib/entries.ts'
-import type { Month } from '@/lib/months.ts'
 
 /** What the entry being drafted changes in this month, and what the month showed before. */
 export function PreviewNote({
   month,
   className,
 }: {
-  month: Month
+  month: HomePageMonth
   className: string
 }) {
   const p = month.preview

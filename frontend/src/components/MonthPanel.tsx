@@ -1,13 +1,12 @@
-import type { ReactNode } from 'react'
-import { formatDecimal, monthIndex } from '@/lib/entries.ts'
-import type { EntryType } from '@/lib/entries.ts'
-import { makeMonth } from '@/lib/months.ts'
-import { Figures } from './Figures.tsx'
-import { SpentBar } from './SpentBar.tsx'
-import { PreviewNote } from './PreviewNote.tsx'
+import { getMonthName, type HomePageMonth } from '#/pages/HomePage.tsx'
 import { PlusIcon } from '@/components/ui/icons.tsx'
 import { primaryButton, secondaryButton } from '@/components/ui/styles.ts'
-import { getMonthName, type MonthTotals } from '#/pages/HomePage.tsx'
+import type { EntryType } from '@/lib/entries.ts'
+import { formatDecimal } from '@/lib/entries.ts'
+import type { ReactNode } from 'react'
+import { Figures } from './Figures.tsx'
+import { PreviewNote } from './PreviewNote.tsx'
+import { SpentBar } from './SpentBar.tsx'
 
 /** The big month panel: available, figures, bar and the two add buttons (a fixed bottom bar on phones). */
 export function MonthPanel({
@@ -17,24 +16,18 @@ export function MonthPanel({
   showActions,
   children,
 }: {
-  month: [string, MonthTotals]
+  month: HomePageMonth
   current: boolean
   onAdd: (type: EntryType) => void
   showActions: boolean
   children?: ReactNode
 }) {
-  const [date, values] = month
-  const monthName = getMonthName(date)
-  const year = date.split('-')[0]
+  const monthName = getMonthName(month.date)
+  const year = month.date.split('-')[0]
 
-  // The API sends reais as decimals; convert to integer cents before summing.
   const toCents = (reais: number) => Math.round(reais * 100)
-  const income = values.incomes.reduce((acc, val) => acc + toCents(val), 0)
-  const expense = values.expenses.reduce((acc, val) => acc + toCents(val), 0)
-
-  const short = expense > income
-  const available = income - expense
-  const summary = makeMonth(monthIndex(date), income, expense)
+  const available = toCents(month.available)
+  const short = month.available < 0
 
   return (
     <section
@@ -71,9 +64,9 @@ export function MonthPanel({
       </div>
 
       <div>
-        <Figures month={summary} />
-        <SpentBar month={summary} long />
-        <PreviewNote month={summary} className="mt-4" />
+        <Figures month={month} />
+        <SpentBar month={month} long />
+        <PreviewNote month={month} className="mt-4" />
         {children}
       </div>
 
