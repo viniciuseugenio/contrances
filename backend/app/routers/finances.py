@@ -1,62 +1,84 @@
+import uuid
 from datetime import date
 from decimal import Decimal
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Path
 from sqlmodel import func, select
 
 from app.db import SessionDep
-from app.models.finances import Expense, Income
+from app.models.finances import Entry, EntryType
+from app.schemas.entries import Entry as EntrySchema
 
 router = APIRouter()
 
 
 def get_following_months(start: date, count: int) -> list[date]:
     year, month = start.year, start.month
-    months = [date(year, month, 7)]
+    months = [date(year, month, 1)]
 
     for _ in range(count):
         month += 1
         if month > 12:
             year, month = year + 1, 1
-        months.append(date(year, month, 7))
+        months.append(date(year, month, 1))
 
     return months
 
 
-@router.post("/incomes/", tags=["incomes"])
-async def create_income(income: Income, session: SessionDep):
-    session.add(income)
+@router.post("/entries/", tags=["entries"])
+async def create_entry(entry: EntrySchema, session: SessionDep):
+    db_entry = Entry.model_validate(entry)
+    created = []
+
+    if entry.repeat == "installments":
+        entry_date = entry.date
+        group_id = uuid.uuid4()
+        amount = Decimal(entry.amount / entry.installments).quantize(entry.amount)
+        following = get_following_months(entry_date, entry.installments - 1)
+
+        for idx, month in enumerate(following):
+            db_entry.date = month
+            db_entry.installment_group_id = group_id
+            db_entry.installment_number = idx + 1
+            db_entry.amount = amount
+            installment_entry = Entry.model_validate(db_entry)
+            session.add(installment_entry)
+            created.append(installment_entry)
+    else:
+        session.add(db_entry)
+        created.append(db_entry)
+
     session.commit()
-    session.refresh(income)
-    return income
+
+    for instance in created:
+        session.refresh(instance)
+
+    return db_entry
 
 
-@router.post("/expenses/", tags=["expenses"])
-async def create_expense(expense: Expense, session: SessionDep):
-    session.add(expense)
-    session.commit()
-    session.refresh(expense)
-    return expense
-
-
-@router.get("/months/home-page/", tags=["expenses"])
+@router.get("/months/home-page/", tags=["summaries"])
 async def get_home_page_months(session: SessionDep):
     months = get_following_months(date.today(), 5)
     response = []
 
     for idx, day in enumerate(months):
-        expenses = select(func.sum(Expense.amount)).where(Expense.date >= day)
-        incomes = select(func.sum(Income.amount)).where(Income.date >= day)
+        entries = (
+            select(Entry.type, func.sum(Entry.amount).label("total"))
+            .where(Entry.date >= day)
+            .group_by(Entry.type)
+        )
 
         if idx < 5:
             next = months[idx + 1]
-            expenses.where(Expense.date < next)
-            incomes.where(Income.date < next)
+            entries = entries.where(Entry.date < next)
 
         day = day.strftime("%Y-%m")
 
-        expenses = session.exec(expenses).one() or Decimal(0)
-        incomes = session.exec(incomes).one() or Decimal(0)
+        entries = dict(session.exec(entries).all())
+        incomes = entries.get(EntryType.INCOME) or Decimal(0)
+        expenses = entries.get(EntryType.EXPENSE) or Decimal(0)
+
         available = incomes - expenses
         response.append(
             {
@@ -67,5 +89,4 @@ async def get_home_page_months(session: SessionDep):
             }
         )
 
-    print("response", response)
     return response
