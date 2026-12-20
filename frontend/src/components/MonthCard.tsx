@@ -47,7 +47,7 @@ export function MonthCard({ month }: { month: HomePageMonth }) {
         className={`col-start-2 row-start-1 text-right @xl:col-start-4 @5xl:mt-auto @5xl:pt-5 @5xl:text-left ${short ? 'text-short' : ''}`}
       >
         <span className="block text-xl leading-tight font-semibold tracking-[-0.02em] @xl:text-[1.625rem]">
-          {formatBRL(Math.abs(month.available))}
+          {formatBRL(Math.abs(month.available * 100))}
         </span>
         <span className={`block text-sm ${short ? 'font-medium' : 'text-mid'}`}>
           {short ? 'short' : 'available'}
