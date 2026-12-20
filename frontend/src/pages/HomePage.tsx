@@ -1,28 +1,50 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { isoMonth, monthIndexOf } from '@/lib/entries.ts'
-import type { Entry, EntryType } from '@/lib/entries.ts'
-import { buildMonths, previewable, shortNotesOf } from '@/lib/months.ts'
-import { sampleEntries } from '@/lib/sampleEntries.ts'
-import { useIsDesktop } from '@/hooks/useIsDesktop.ts'
-import { useNotice } from '@/hooks/useNotice.ts'
-import { HomeSkeleton } from '@/components/HomeSkeleton.tsx'
+import { financesQueries } from '#/features/transactions/queries'
+import { customFetch } from '#/lib/api'
 import { EntryPanel } from '@/components/EntryPanel.tsx'
-import { MonthPanel } from '@/components/MonthPanel.tsx'
+import { HomeSkeleton } from '@/components/HomeSkeleton.tsx'
 import { MonthCard } from '@/components/MonthCard.tsx'
+import { MonthPanel } from '@/components/MonthPanel.tsx'
 import { SiteHeader } from '@/components/SiteHeader.tsx'
 import { Toast } from '@/components/ui/Toast.tsx'
 import { ChevronIcon } from '@/components/ui/icons.tsx'
+import { useIsDesktop } from '@/hooks/useIsDesktop.ts'
+import { useNotice } from '@/hooks/useNotice.ts'
+import type { Entry, EntryType } from '@/lib/entries.ts'
+import { amountsByMonth, monthIndex, monthIndexOf } from '@/lib/entries.ts'
+import { shortNotesOf } from '@/lib/months.ts'
 import { useQuery } from '@tanstack/react-query'
-import { customFetch } from '#/lib/api'
+import { Link } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
 
 export type HomePageMonth = {
   date: string
   incomes: number
   expenses: number
   available: number
+  /** Set while drafting: what the draft adds here (cents) and what the month showed before (cents). */
+  preview?: { income: number; expense: number; wasAvailable: number }
 }
 type HomePageData = HomePageMonth[]
+
+/** API months (reais) with the draft's share added to each month it lands in. */
+function withDraft(months: HomePageMonth[], draft: Entry | null) {
+  if (!draft) return months
+  return months.map((m) => {
+    const cents = amountsByMonth(draft, monthIndex(m.date), 1)[0]
+    if (!cents) return m
+    const income = draft.type === 'income' ? cents : 0
+    const expense = draft.type === 'expense' ? cents : 0
+    const incomes = m.incomes + income / 100
+    const expenses = m.expenses + expense / 100
+    return {
+      ...m,
+      incomes,
+      expenses,
+      available: incomes - expenses,
+      preview: { income, expense, wasAvailable: Math.round(m.available * 100) },
+    }
+  })
+}
 
 export function getMonthName(date: string) {
   const [year, month] = date.split('-').map(Number)
@@ -31,7 +53,7 @@ export function getMonthName(date: string) {
 
 export function HomePage() {
   const { data: months, isPending } = useQuery<HomePageData>({
-    queryKey: ['home-page'],
+    queryKey: financesQueries.homePage(),
     queryFn: async () => await customFetch('months/home-page/'),
   })
 
@@ -72,7 +94,8 @@ export function HomePage() {
     )
   }
 
-  const [current, ...coming] = months
+  const shown = withDraft(months, draft)
+  const [current, ...coming] = shown
   // Keep the first month the draft newly pushes short in view.
   // const firstNewShort = months.find(
   //   (m) => m.preview && m.available < 0 && m.preview.wasAvailable >= 0,
@@ -134,7 +157,7 @@ export function HomePage() {
             closePanel()
             setNotice("Preview only — entries aren't saved yet.")
           }}
-          shortMonths={shortNotesOf(months)}
+          shortMonths={shortNotesOf(shown)}
           start={start}
         />
       )}

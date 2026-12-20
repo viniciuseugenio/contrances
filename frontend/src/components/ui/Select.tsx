@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { inputClass } from './inputClass.ts'
 
 export function Select({
@@ -6,17 +6,20 @@ export function Select({
   value,
   onChange,
   invalid = false,
+  ref,
   children,
 }: {
   id: string
   value: string
   onChange: (v: string) => void
   invalid?: boolean
+  ref?: Ref<HTMLSelectElement>
   children: ReactNode
 }) {
   return (
     <div className="relative">
       <select
+        ref={ref}
         id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}

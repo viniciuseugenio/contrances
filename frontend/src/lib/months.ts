@@ -1,5 +1,6 @@
-import { monthName, monthTotals, validate } from './entries.ts'
+import { monthIndex, monthName, monthTotals } from './entries.ts'
 import type { Entry } from './entries.ts'
+import type { HomePageMonth } from '#/pages/HomePage.tsx'
 
 export type Month = {
   index: number
@@ -24,13 +25,6 @@ export function makeMonth(index: number, incomes: number, expenses: number): Mon
     available: incomes - expenses,
     spent: incomes > 0 ? Math.round((expenses / incomes) * 100) : null,
   }
-}
-
-/** Whether a draft is complete enough to project into the months. */
-export function previewable(draft: Entry | null): draft is Entry {
-  if (!draft) return false
-  const e = validate(draft)
-  return !e.amount && !e.count && !e.months && !e.until
 }
 
 /** Months of the window from `entries`; with `next` (the entries as they would be after the draft), each month carries the change. */
@@ -59,12 +53,12 @@ export function buildMonths(
 
 export type ShortNote = { name: string; cents: number; wasShort: boolean }
 
-/** Months the draft changes that end up short, for the form summary. */
-export const shortNotesOf = (months: Month[]): ShortNote[] =>
+/** Months the draft changes that end up short, for the form summary. API months are in reais. */
+export const shortNotesOf = (months: HomePageMonth[]): ShortNote[] =>
   months
     .filter((m) => m.preview && m.available < 0)
     .map((m) => ({
-      name: m.name,
-      cents: -m.available,
+      name: monthName(monthIndex(m.date)),
+      cents: Math.round(-m.available * 100),
       wasShort: m.preview!.wasAvailable < 0,
     }))

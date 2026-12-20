@@ -1,16 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect } from 'react'
 import {
   CATEGORIES,
   formatBRL,
   formatDecimal,
+  isIsoMonth,
   isoMonth,
   monthIndex,
   monthShort,
   splitInstallments,
-  validate,
 } from '@/lib/entries.ts'
-import type { Entry, EntryType, Errors, Repeat } from '@/lib/entries.ts'
+import type { Entry, EntryType, Repeat, RepeatKeys } from '@/lib/entries.ts'
 import type { ShortNote } from '@/lib/months.ts'
 import { useIsDesktop } from '@/hooks/useIsDesktop.ts'
 import { Field } from '@/components/ui/Field.tsx'
@@ -19,19 +18,36 @@ import { Segmented } from '@/components/ui/Segmented.tsx'
 import { inputClass } from '@/components/ui/inputClass.ts'
 import { CloseIcon } from '@/components/ui/icons.tsx'
 import { primaryButton, secondaryButton } from '@/components/ui/styles.ts'
+import { Controller, useForm } from 'react-hook-form'
+import type { FieldErrors, Resolver } from 'react-hook-form'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { createEntry } from '#/features/transactions/api'
+import { toast } from 'sonner'
+import { financesQueries } from '#/features/transactions/queries'
 
 type RepeatKind = Repeat['kind']
 
+type FormValues = {
+  amount: number
+  description: string
+  category: string
+  date: string
+  repeat: RepeatKeys
+  installments: string
+  until: string
+  intervalMonths: string
+}
+
 const REPEAT_LABELS: Record<RepeatKind, string> = {
-  once: 'One-off',
+  one_off: 'One-off',
   installments: 'Installments',
   monthly: 'Monthly',
-  every: 'Every N months',
+  every_n_months: 'Every N months',
 }
 
 const REPEATS: Record<EntryType, RepeatKind[]> = {
-  expense: ['once', 'installments', 'monthly', 'every'],
-  income: ['once', 'monthly', 'every'],
+  expense: ['one_off', 'installments', 'monthly', 'every_n_months'],
+  income: ['one_off', 'monthly', 'every_n_months'],
 }
 
 // Last category picked per type, kept for the session so the next entry defaults to it.
@@ -45,7 +61,8 @@ const today = () => {
 type Props = {
   type: EntryType
   onTypeChange: (type: EntryType) => void
-  onDraft: (entry: Entry) => void
+  /** The draft once it is complete enough to project into the months; null otherwise. */
+  onDraft: (entry: Entry | null) => void
   onClose: () => void
   onSubmit: (entry: Entry) => void
   /** Months the draft touches that end up short; wasShort marks those already short before it. */
@@ -62,43 +79,54 @@ export function EntryPanel({
   onTypeChange,
   onDraft,
   onClose,
-  onSubmit,
   shortMonths,
   start,
   initial = {},
   edit,
 }: Props) {
-  const r = initial.repeat
-  const [amountCents, setAmountCents] = useState(initial.amountCents ?? 0)
-  const [description, setDescription] = useState(initial.description ?? '')
-  const [category, setCategory] = useState(
-    initial.category ?? lastCategory[type] ?? CATEGORIES[type][0],
-  )
-  const [date, setDate] = useState(initial.date ?? today())
-  const [kind, setKind] = useState<RepeatKind>(r?.kind ?? 'once')
-  const [count, setCount] = useState(
-    r?.kind === 'installments' ? String(r.count) : '10',
-  )
-  const [months, setMonths] = useState(
-    r?.kind === 'every' ? String(r.months) : '2',
-  )
-  const [until, setUntil] = useState(
-    (r?.kind === 'monthly' || r?.kind === 'every') && r.until ? r.until : '',
-  )
-  const [touched, setTouched] = useState<
-    Partial<Record<keyof Errors, boolean>>
-  >({})
-  const [submitted, setSubmitted] = useState(false)
-  const amountRef = useRef<HTMLInputElement>(null)
+  const queryClient = useQueryClient();
+  const {
+    register,
+    control,
+    watch,
+    setValue,
+    setFocus,
+    handleSubmit,
+    formState: { errors },
+  } = useForm<FormValues>({
+    mode: 'onTouched',
+    resolver,
+    defaultValues: {
+      amount: initial.amount ?? 0,
+      description: initial.description ?? '',
+      category: initial.category ?? lastCategory[type] ?? CATEGORIES[type][0],
+      date: initial.date ?? today(),
+      repeat: 'one_off',
+      installments: undefined,
+      until: undefined,
+      intervalMonths: undefined,
+    },
+  })
+  const values = watch()
+  const {
+    amount,
+    description,
+    category,
+    date,
+    repeat,
+    installments,
+    until,
+    intervalMonths,
+  } = values
 
   // Switching type keeps amount and date; drops what the other type can't have.
   useEffect(() => {
-    if (!REPEATS[type].includes(kind)) setKind('once')
+    if (!REPEATS[type].includes(repeat)) setValue('repeat', 'one_off')
     if (!CATEGORIES[type].includes(category))
-      setCategory(lastCategory[type] ?? CATEGORIES[type][0])
+      setValue('category', lastCategory[type] ?? CATEGORIES[type][0])
   }, [type])
 
-  useEffect(() => amountRef.current?.focus(), [])
+  useEffect(() => setFocus('amount'), [setFocus])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     document.addEventListener('keydown', onKey)
@@ -106,53 +134,32 @@ export function EntryPanel({
   }, [onClose])
   const desktop = useIsDesktop()
 
-  const repeat: Repeat =
-    kind === 'installments'
-      ? { kind, count: Number(count) }
-      : kind === 'every'
-        ? { kind, months: Number(months), until: until || undefined }
-        : kind === 'monthly'
-          ? { kind, until: until || undefined }
-          : { kind }
-  const entry: Entry = {
-    type,
-    amountCents,
-    description,
-    category,
-    date,
-    repeat,
-  }
-  const errors = validate(entry)
-  const show = (f: keyof Errors) =>
-    submitted || touched[f] ? errors[f] : undefined
-  const blur = (f: keyof Errors) => () =>
-    setTouched((t) => ({ ...t, [f]: true }))
+  // The form fields are the Entry fields; only the type lives outside the form.
+  const entry: Entry = { ...values, type }
+  // Live check for the schedule preview; field errors come from formState once touched.
+  const live = check(values)
+  const previewable =
+    amount > 0 && !live.installments && !live.intervalMonths && !live.until
 
   useEffect(
-    () => onDraft(entry),
-    [
-      type,
-      amountCents,
-      description,
-      category,
-      date,
-      kind,
-      count,
-      months,
-      until,
-    ],
+    () => onDraft(previewable ? entry : null),
+    [type, amount, description, category, date, repeat, installments, intervalMonths, until],
   )
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    setSubmitted(true)
-    const firstInvalid = (
-      ['amount', 'description', 'count', 'months', 'until'] as const
-    ).find((f) => errors[f])
-    if (firstInvalid) return document.getElementById(firstInvalid)?.focus()
-    if (!edit) lastCategory[type] = category
-    onSubmit(entry)
-  }
+  const { mutate } = useMutation({
+    mutationFn: (data: Entry) => createEntry(data),
+    onSuccess: () => {
+      // all(): installments and repeats land in other months too, so refresh every cached month.
+      queryClient.invalidateQueries({ queryKey: financesQueries.all() })
+      toast.success("Expense created successfully!")
+      onClose()
+    }
+  })
+
+  const submit = handleSubmit((v) => {
+    if (!edit) lastCategory[type] = v.category
+    mutate({ ...v, amount: String(v.amount / 100), type })
+  })
 
   const noun = type === 'expense' ? 'expense' : 'income'
   const first = date ? monthIndex(date) : start
@@ -193,29 +200,40 @@ export function EntryPanel({
 
           <Field
             id="amount"
-            label={kind === 'installments' ? 'Total amount' : 'Amount'}
-            error={show('amount')}
+            label={repeat === 'installments' ? 'Total amount' : 'Amount'}
+            error={errors.amount?.message}
           >
             <div className="relative">
               <span className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-xl font-medium text-mid">
                 R$
               </span>
-              <input
-                ref={amountRef}
-                id="amount"
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="0,00"
-                value={amountCents ? formatDecimal(amountCents) : ''}
-                onChange={(e) =>
-                  setAmountCents(
-                    Number(e.target.value.replace(/\D/g, '').slice(0, 11)) || 0,
-                  )
-                }
-                onBlur={blur('amount')}
-                aria-invalid={!!show('amount')}
-                aria-describedby={show('amount') ? 'amount-error' : undefined}
-                className={`${inputClass(!!show('amount'), 'w-full text-3xl')} h-14 pl-14 font-semibold tracking-[-0.02em] placeholder:text-line`}
+              {/* Controlled: shows formatted reais but stores cents. */}
+              <Controller
+                control={control}
+                name="amount"
+                render={({ field }) => (
+                  <input
+                    ref={field.ref}
+                    id="amount"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder="0,00"
+                    value={field.value ? formatDecimal(field.value) : ''}
+                    onChange={(e) =>
+                      field.onChange(
+                        Number(
+                          e.target.value.replace(/\D/g, '').slice(0, 11),
+                        ) || 0,
+                      )
+                    }
+                    onBlur={field.onBlur}
+                    aria-invalid={!!errors.amount}
+                    aria-describedby={
+                      errors.amount ? 'amount-error' : undefined
+                    }
+                    className={`${inputClass(!!errors.amount, 'w-full text-3xl')} h-14 pl-14 font-semibold tracking-[-0.02em] placeholder:text-line`}
+                  />
+                )}
               />
             </div>
           </Field>
@@ -223,26 +241,28 @@ export function EntryPanel({
           <Field
             id="description"
             label="Description"
-            error={show('description')}
+            error={errors.description?.message}
           >
             <input
               id="description"
               maxLength={80}
               placeholder={type === 'expense' ? 'e.g. Notebook' : 'e.g. Salary'}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              onBlur={blur('description')}
-              aria-invalid={!!show('description')}
+              {...register('description')}
+              aria-invalid={!!errors.description}
               aria-describedby={
-                show('description') ? 'description-error' : undefined
+                errors.description ? 'description-error' : undefined
               }
-              className={inputClass(!!show('description'))}
+              className={inputClass(!!errors.description)}
             />
           </Field>
 
           <div className="grid gap-5 sm:grid-cols-2">
             <Field id="category" label="Category">
-              <Select id="category" value={category} onChange={setCategory}>
+              <Select
+                id="category"
+                value={category}
+                onChange={(v) => setValue('category', v)}
+              >
                 {CATEGORIES[type].map((c) => (
                   <option key={c}>{c}</option>
                 ))}
@@ -250,14 +270,17 @@ export function EntryPanel({
             </Field>
             <Field
               id="date"
-              label={kind === 'installments' ? 'First installment' : 'Date'}
+              label={repeat === 'installments' ? 'First installment' : 'Date'}
             >
               <input
                 id="date"
                 type="date"
                 required
-                value={date}
-                onChange={(e) => setDate(e.target.value || today())}
+                {...register('date', {
+                  deps: 'until',
+                  // Clearing the picker falls back to today, as a date is always needed.
+                  onChange: (e) => !e.target.value && setValue('date', today()),
+                })}
                 className={inputClass(false)}
               />
             </Field>
@@ -272,34 +295,29 @@ export function EntryPanel({
             <Segmented
               legend="Repeat"
               name="repeat"
-              value={kind}
+              value={repeat}
               options={REPEATS[type].map((k) => [k, REPEAT_LABELS[k]])}
-              onChange={(v) => setKind(v as RepeatKind)}
+              onChange={(v) => setValue('repeat', v as RepeatKind)}
             />
           )}
 
-          {kind === 'installments' && (
+          {repeat === 'installments' && (
             <Field
               id="count"
               label="Number of installments"
-              error={show('count')}
+              error={errors.installments?.message}
             >
               <div className="flex items-center gap-4">
                 <input
                   id="count"
                   inputMode="numeric"
                   autoComplete="off"
-                  value={count}
-                  onChange={(e) =>
-                    setCount(e.target.value.replace(/\D/g, '').slice(0, 2))
-                  }
-                  onBlur={blur('count')}
-                  aria-invalid={!!show('count')}
-                  aria-describedby={
-                    show('count') ? 'count-error' : 'count-hint'
-                  }
+                  maxLength={2}
+                  {...register('installments')}
+                  aria-invalid={!!errors.installments}
+                  aria-describedby={errors.installments ? 'count-error' : 'count-hint'}
                   className={inputClass(
-                    !!show('count'),
+                    !!errors.installments,
                     'w-24 shrink-0 text-base',
                   )}
                 />
@@ -307,84 +325,85 @@ export function EntryPanel({
                   id="count-hint"
                   className="text-sm font-medium whitespace-nowrap text-ink"
                 >
-                  {installmentHint(amountCents, Number(count))}
+                  {installmentHint(amount, Number(installments))}
                 </p>
               </div>
             </Field>
           )}
 
-          {kind === 'every' && (
+          {repeat === 'every_n_months' && (
             <Field
               id="months"
               label="Every how many months"
-              error={show('months')}
+              error={errors.intervalMonths?.message}
             >
               <input
                 id="months"
                 inputMode="numeric"
                 autoComplete="off"
-                value={months}
-                onChange={(e) =>
-                  setMonths(e.target.value.replace(/\D/g, '').slice(0, 2))
-                }
-                onBlur={blur('months')}
-                aria-invalid={!!show('months')}
-                aria-describedby={show('months') ? 'months-error' : undefined}
-                className={inputClass(!!show('months'), 'w-24 text-base')}
+                maxLength={2}
+                {...register('intervalMonths')}
+                aria-invalid={!!errors.intervalMonths}
+                aria-describedby={errors.intervalMonths ? 'months-error' : undefined}
+                className={inputClass(!!errors.intervalMonths, 'w-24 text-base')}
               />
             </Field>
           )}
 
-          {(kind === 'monthly' || kind === 'every') && (
-            <Field id="until" label="Until" error={show('until')}>
+          {(repeat === 'monthly' || repeat === 'every_n_months') && (
+            <Field id="until" label="Until" error={errors.until?.message}>
               {/* A select, not <input type="month">: Firefox and Safari render that as free text. */}
-              <Select
-                id="until"
-                value={until}
-                onChange={setUntil}
-                invalid={!!show('until')}
-              >
-                <option value="">No end</option>
-                {untilOptions(first, until).map((m) => (
-                  <option key={m} value={isoMonth(m)}>
-                    {monthShort(m)}
-                  </option>
-                ))}
-              </Select>
+              <Controller
+                control={control}
+                name="until"
+                render={({ field }) => (
+                  <Select
+                    ref={field.ref}
+                    id="until"
+                    value={field.value}
+                    onChange={field.onChange}
+                    invalid={!!errors.until}
+                  >
+                    <option value="">No end</option>
+                    {untilOptions(first, until).map((m) => (
+                      <option key={m} value={isoMonth(m)}>
+                        {monthShort(m)}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              />
             </Field>
           )}
 
-          {amountCents > 0 &&
-            !errors.count &&
-            !errors.months &&
-            !errors.until && (
-              <div
-                aria-live="polite"
-                className="rounded-sm bg-track px-4 py-3 text-sm"
-              >
-                <p className="font-semibold">{schedule(entry, first)}</p>
-                {shortMonths.some((m) => !m.wasShort) && (
-                  <p className="mt-1 font-medium text-short">
-                    Leaves{' '}
-                    {shortMonths
-                      .filter((m) => !m.wasShort)
-                      .map((m) => `${m.name} short by ${formatBRL(m.cents)}`)
-                      .join(', ')}
+          {previewable && (
+            <div
+              aria-live="polite"
+              className="rounded-sm bg-track px-4 py-3 text-sm"
+            >
+              <p className="font-semibold">{schedule(entry, first)}</p>
+              {shortMonths.some((m) => !m.wasShort) && (
+                <p className="mt-1 font-medium text-short">
+                  Leaves{' '}
+                  {shortMonths
+                    .filter((m) => !m.wasShort)
+                    .map((m) => `${m.name} short by ${formatBRL(m.cents)}`)
+                    .join(', ')}
+                </p>
+              )}
+              {shortMonths
+                .filter((m) => m.wasShort)
+                .map((m) => (
+                  <p key={m.name} className="mt-1 text-mid">
+                    {m.name} was already short; now short by{' '}
+                    {formatBRL(m.cents)}
                   </p>
-                )}
-                {shortMonths
-                  .filter((m) => m.wasShort)
-                  .map((m) => (
-                    <p key={m.name} className="mt-1 text-mid">
-                      {m.name} was already short; now short by{' '}
-                      {formatBRL(m.cents)}
-                    </p>
-                  ))}
-                {!shortMonths.length && (
-                  <p className="mt-1 text-mid">No month goes short.</p>
-                )}
-              </div>
-            )}
+                ))}
+              {!shortMonths.length && (
+                <p className="mt-1 text-mid">No month goes short.</p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="sticky bottom-0 flex gap-3 border-t-2 border-line bg-surface px-5 py-4 sm:px-8">
@@ -404,6 +423,51 @@ export function EntryPanel({
   )
 }
 
+type Errors = Partial<Record<keyof FormValues, string>>
+
+// The form's rules, keyed by field name; the resolver and the live preview both use them.
+function check(v: FormValues): Errors {
+  const errors: Errors = {}
+  const count = Number(v.installments)
+  const months = Number(v.intervalMonths)
+  if (!(v.amount > 0)) errors.amount = 'Enter an amount above R$ 0,00'
+  if (!v.description.trim()) errors.description = 'Add a short description'
+  if (
+    v.repeat === 'installments' &&
+    !(Number.isInteger(count) && count >= 2 && count <= 48)
+  )
+    errors.installments = 'Installments must be between 2 and 48'
+  if (
+    v.repeat === 'every_n_months' &&
+    !(Number.isInteger(months) && months >= 2 && months <= 12)
+  )
+    errors.intervalMonths = 'Repeat every 2 to 12 months'
+  if (
+    (v.repeat === 'monthly' || v.repeat === 'every_n_months') &&
+    v.until
+  ) {
+    if (!isIsoMonth(v.until)) errors.until = 'Pick an end month from the list'
+    else if (monthIndex(v.until) < monthIndex(v.date))
+      errors.until = 'End month must be on or after the start date'
+  }
+  return errors
+}
+
+const resolver: Resolver<FormValues> = (values) => {
+  const errors = check(values)
+  return Object.keys(errors).length
+    ? {
+        values: {},
+        errors: Object.fromEntries(
+          Object.entries(errors).map(([k, message]) => [
+            k,
+            { type: 'validate', message },
+          ]),
+        ) as FieldErrors<FormValues>,
+      }
+    : { values, errors: {} }
+}
+
 /** Five years of end months from the start month; keeps an earlier picked month listed so the error can show it. */
 function untilOptions(first: number, until: string) {
   const picked = until ? monthIndex(until) : first
@@ -421,12 +485,15 @@ function installmentHint(total: number, count: number) {
 }
 
 function schedule(e: Entry, first: number) {
-  const r = e.repeat
-  const amount = formatBRL(e.amountCents)
-  if (r.kind === 'once') return `${amount} once, in ${monthShort(first)}`
-  if (r.kind === 'installments') {
-    return `${installmentHint(e.amountCents, r.count)}, ${monthShort(first)} to ${monthShort(first + r.count - 1)}`
+  const amount = formatBRL(e.amount)
+  if (e.repeat === 'installments') {
+    const count = Number(e.installments)
+    return `${installmentHint(e.amount, count)}, ${monthShort(first)} to ${monthShort(first + count - 1)}`
   }
-  const step = r.kind === 'monthly' ? 'Every month' : `Every ${r.months} months`
-  return `${amount} ${step.toLowerCase()} from ${monthShort(first)}${r.until ? ` to ${monthShort(monthIndex(r.until))}` : ', no end'}`
+  if (e.repeat === 'monthly' || e.repeat === 'every_n_months') {
+    const step =
+      e.repeat === 'monthly' ? 'every month' : `every ${e.intervalMonths} months`
+    return `${amount} ${step} from ${monthShort(first)}${e.until ? ` to ${monthShort(monthIndex(e.until))}` : ', no end'}`
+  }
+  return `${amount} once, in ${monthShort(first)}`
 }

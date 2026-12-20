@@ -141,7 +141,7 @@ export function MonthPage() {
       ? editing.occ.entry
       : {
           ...editing.occ.entry,
-          amountCents: editing.occ.cents,
+          amount: editing.occ.cents,
           date: editing.occ.date,
           repeat: { kind: 'once' },
         }

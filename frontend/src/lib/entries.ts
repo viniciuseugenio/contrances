@@ -3,19 +3,25 @@
 export type EntryType = 'expense' | 'income'
 
 export type Repeat =
-  | { kind: 'once' }
+  | { kind: 'one_off' }
   | { kind: 'installments'; count: number }
   | { kind: 'monthly'; until?: string }
-  | { kind: 'every'; months: number; until?: string }
+  | { kind: 'every_n_months'; months: number; until?: string }
+
+export type RepeatKeys = 'one_off' | 'installments' | 'monthly' | 'every_n_months'
 
 export type Entry = {
   type: EntryType
-  amountCents: number
+  amount: number
   description: string
   category: string
   /** ISO date (YYYY-MM-DD); for installments, the first installment's month. */
   date: string
-  repeat: Repeat
+  repeat?: RepeatKeys
+  installments?: string;
+  /** ISO date (YYYY-MM-DD) */
+  until?: string;
+  intervalMonths?: string;
 }
 
 export const CATEGORIES: Record<EntryType, string[]> = {
@@ -68,46 +74,19 @@ export function amountsByMonth(
     if (i >= 0 && i < length) out[i] += cents
   }
   const r = entry.repeat
-  if (r.kind === 'once') add(first, entry.amountCents)
-  if (r.kind === 'installments')
-    splitInstallments(entry.amountCents, r.count).forEach((c, i) =>
-      add(first + i, c),
+  if (r === 'installments')
+    splitInstallments(entry.amount, Number(entry.installments)).forEach(
+      (c, i) => add(first + i, c),
     )
-  if (r.kind === 'monthly' || r.kind === 'every') {
-    const step = r.kind === 'monthly' ? 1 : r.months
-    const last = r.until ? monthIndex(r.until) : start + length - 1
+  else if (r === 'monthly' || r === 'every_n_months') {
+    const step = r === 'monthly' ? 1 : Number(entry.intervalMonths)
+    // A half-typed interval (0, NaN) would loop forever.
+    if (!(step >= 1)) return out
+    const last = entry.until ? monthIndex(entry.until) : start + length - 1
     for (let m = first; m <= Math.min(last, start + length - 1); m += step)
-      add(m, entry.amountCents)
-  }
+      add(m, entry.amount)
+  } else add(first, entry.amount)
   return out
-}
-
-export type Errors = Partial<
-  Record<'amount' | 'description' | 'count' | 'months' | 'until', string>
->
-
-export function validate(e: Entry): Errors {
-  const errors: Errors = {}
-  if (!(e.amountCents > 0)) errors.amount = 'Enter an amount above R$ 0,00'
-  if (!e.description.trim()) errors.description = 'Add a short description'
-  const r = e.repeat
-  if (
-    r.kind === 'installments' &&
-    !(Number.isInteger(r.count) && r.count >= 2 && r.count <= 48)
-  )
-    errors.count = 'Installments must be between 2 and 48'
-  if (
-    r.kind === 'every' &&
-    !(Number.isInteger(r.months) && r.months >= 2 && r.months <= 12)
-  )
-    errors.months = 'Repeat every 2 to 12 months'
-  if ((r.kind === 'monthly' || r.kind === 'every') && r.until) {
-    if (!ISO_MONTH.test(r.until))
-      errors.until = 'Pick an end month from the list'
-    else if (monthIndex(r.until) < monthIndex(e.date))
-      errors.until = 'End month must be on or after the start date'
-  }
-  return errors
 }
 
 const brl = new Intl.NumberFormat('pt-BR', {
@@ -161,14 +140,13 @@ export function occurrencesIn(
       const cents = amountsByMonth(entry, month, 1)[0]
       if (!cents) return []
       const day = Math.min(Number(entry.date.slice(8, 10)) || 1, lastDay)
-      const r = entry.repeat
       const label =
-        r.kind === 'installments'
-          ? `Installment ${month - monthIndex(entry.date) + 1}/${r.count}`
-          : r.kind === 'monthly'
+        entry.repeat === 'installments'
+          ? `Installment ${month - monthIndex(entry.date) + 1}/${entry.installments}`
+          : entry.repeat === 'monthly'
             ? 'Monthly'
-            : r.kind === 'every'
-              ? `Every ${r.months} months`
+            : entry.repeat === 'every_n_months'
+              ? `Every ${entry.intervalMonths} months`
               : entry.category
       return [{ entry, cents, date: `${isoMonth(month)}-${pad(day)}`, label }]
     })
@@ -188,17 +166,16 @@ export function monthTotals(entries: Entry[], start: number, length: number) {
 }
 
 /** Whether an entry spans more than one month (so edit/delete must ask which part). */
-export const isSeries = (e: Entry) => e.repeat.kind !== 'once'
+export const isSeries = (e: Entry) => e.repeat !== 'one_off'
 
 /** "10 installments, Sep 2026 to Jun 2027" / "Monthly from Nov 2026, no end". */
 export function seriesSpan(e: Entry) {
   const first = monthIndex(e.date)
-  const r = e.repeat
-  if (r.kind === 'installments')
-    return `${r.count} installments, ${monthShort(first)} to ${monthShort(first + r.count - 1)}`
-  if (r.kind === 'once') return monthShort(first)
-  const step = r.kind === 'monthly' ? 'Monthly' : `Every ${r.months} months`
-  return `${step} from ${monthShort(first)}${r.until ? ` to ${monthShort(monthIndex(r.until))}` : ', no end'}`
+  if (e.repeat === 'installments')
+    return `${e.installments} installments, ${monthShort(first)} to ${monthShort(first + Number(e.installments) - 1)}`
+  if (e.repeat === 'one_off') return monthShort(first)
+  const step = e.repeat === 'monthly' ? 'Monthly' : `Every ${e.intervalMonths} months`
+  return `${step} from ${monthShort(first)}${e.until ? ` to ${monthShort(monthIndex(e.until))}` : ', no end'}`
 }
 
 const dayFormat = new Intl.DateTimeFormat('en-GB', {
