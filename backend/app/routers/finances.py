@@ -1,13 +1,14 @@
+import calendar
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Path
-from sqlmodel import func, select
+from sqlmodel import and_, func, or_, select
 
 from app.db import SessionDep
-from app.models.finances import Entry, EntryType
+from app.models.finances import Entry, EntryType, Repeat
 from app.schemas.entries import Entry as EntrySchema
 
 router = APIRouter()
@@ -63,23 +64,29 @@ async def get_home_page_months(session: SessionDep):
     response = []
 
     for idx, day in enumerate(months):
+        _, last_day = calendar.monthrange(day.year, day.month)
+        end_of_month = day.replace(day=last_day)
         entries = (
             select(Entry.type, func.sum(Entry.amount).label("total"))
-            .where(Entry.date >= day)
+            .where(
+                or_(
+                    Entry.date.between(day, end_of_month),
+                    and_(
+                        Entry.repeat == Repeat.MONTHLY,
+                        Entry.date <= day,
+                    ),
+                )
+            )
             .group_by(Entry.type)
         )
-
-        if idx < 5:
-            next = months[idx + 1]
-            entries = entries.where(Entry.date < next)
 
         day = day.strftime("%Y-%m")
 
         entries = dict(session.exec(entries).all())
         incomes = entries.get(EntryType.INCOME) or Decimal(0)
         expenses = entries.get(EntryType.EXPENSE) or Decimal(0)
-
         available = incomes - expenses
+
         response.append(
             {
                 "date": day,
