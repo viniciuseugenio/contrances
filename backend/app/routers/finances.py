@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
@@ -90,3 +90,31 @@ async def get_home_page_months(session: SessionDep):
         )
 
     return response
+
+
+@router.get("/months/{month}")
+async def get_month(
+    month: Annotated[
+        str, Path(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", examples=["2026-12"])
+    ],
+    session: SessionDep,
+):
+    date_obj = datetime.strptime(month, "%Y-%m").date()
+    _, last_day = calendar.monthrange(date_obj.year, date_obj.month)
+    last_day_month = date_obj.replace(day=last_day)
+    entries = session.exec(
+        select(Entry)
+        .where(
+            or_(
+                Entry.date.between(date_obj, last_day_month),
+                and_(Entry.repeat == Repeat.MONTHLY, Entry.date <= date_obj),
+            )
+        )
+        .order_by(Entry.date)
+    ).all()
+    incomes = [e for e in entries if e.type == EntryType.INCOME]
+    expenses = [e for e in entries if e.type == EntryType.EXPENSE]
+    return {
+        "incomes": incomes,
+        "expenses": expenses,
+    }
